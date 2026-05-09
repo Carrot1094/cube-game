@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>3D蓝色积木 - 六向穿透消除 + 逐层分离</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', 'PingFang SC', Roboto, 'Microsoft YaHei', sans-serif; }
+        .controls-panel {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            right: 20px;
+            background: rgba(20, 25, 40, 0.85);
+            backdrop-filter: blur(12px);
+            border-radius: 20px;
+            padding: 12px 20px;
+            color: white;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 12px;
+            align-items: center;
+            z-index: 20;
+            font-size: 14px;
+            font-weight: 500;
+            border: 1px solid rgba(255,255,255,0.2);
+            box-shadow: 0 4px 20px rgba(0,0,0,0.4);
+            pointer-events: auto;
+        }
+        .panel-group { display: flex; gap: 8px; background: rgba(0,0,0,0.3); padding: 5px 12px; border-radius: 40px; align-items: center; }
+        .size-btn, .action-btn {
+            background: #2c3e66; border: none; color: white; padding: 6px 14px; border-radius: 30px;
+            cursor: pointer; font-weight: bold; transition: 0.2s; font-size: 13px; min-width: 52px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+        }
+        .size-btn.active { background: #e67e22; box-shadow: 0 0 8px rgba(230,126,34,0.6); }
+        .action-btn.reset-btn { background: #e67e22; }
+        .action-btn.separate-btn { background: #27ae60; }
+        .action-btn:hover, .size-btn:hover { filter: brightness(1.1); transform: translateY(-1px); }
+        .divider { width: 1px; height: 28px; background: rgba(255,255,255,0.3); margin: 0 4px; }
+        .info-badge { font-size: 11px; background: rgba(0,0,0,0.5); padding: 4px 10px; border-radius: 20px; letter-spacing: 0.5px; }
+        .rule-badge { font-size: 12px; background: #1e3a5f; padding: 6px 14px; border-radius: 30px; font-weight: bold; }
+        .logo {
+            position: fixed; top: 20px; right: 20px; font-size: 32px; font-weight: bold; color: white;
+            font-family: 'Arial', 'Microsoft YaHei', sans-serif; text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+            letter-spacing: 2px; z-index: 100; background: rgba(0,0,0,0.3); padding: 8px 16px;
+            border-radius: 12px; backdrop-filter: blur(4px); pointer-events: none;
+        }
+        @media (max-width: 600px) {
+            .logo { font-size: 24px; top: 12px; right: 12px; padding: 5px 12px; }
+            .controls-panel { flex-wrap: wrap; gap: 8px; padding: 10px 15px; }
+            .action-btn, .size-btn { padding: 4px 10px; font-size: 11px; min-width: 44px; }
+            .rule-badge { font-size: 10px; padding: 4px 10px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="logo">YHX</div>
+    <div class="controls-panel">
+        <div class="panel-group"><span>📐 尺寸</span>
+            <button data-size="3" class="size-btn">3³</button>
+            <button data-size="5" class="size-btn active">5³</button>
+            <button data-size="7" class="size-btn">7³</button>
+        </div>
+        <div class="divider"></div>
+        <div class="panel-group">
+            <button id="separate-all" class="action-btn separate-btn">🧅 一键逐层分离</button>
+            <button id="reset-all" class="action-btn reset-btn">🔄 一键复原</button>
+        </div>
+        <div class="rule-badge">🎯 点击小块：自身消失 + 对面方向整排消失 | 逐层分离：从前往后，每两层间距5</div>
+        <div class="info-badge">🖱️ 拖拽旋转 | 右键平移 | 滚轮缩放</div>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.128.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.128.0/examples/jsm/" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0a0a2a);
+        scene.fog = new THREE.FogExp2(0x0a0a2a, 0.006);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(10, 7, 14);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.rotateSpeed = 1.2;
+        controls.zoomSpeed = 1.2;
+        controls.panSpeed = 0.8;
+        controls.enableZoom = true;
+        controls.enablePan = true;
+        controls.target.set(0, 0, 0);
+
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+
+        const ambientLight = new THREE.AmbientLight(0x404060);
+        scene.add(ambientLight);
+        const mainLight = new THREE.DirectionalLight(0xfff5e0, 1.2);
+        mainLight.position.set(4, 6, 3);
+        mainLight.castShadow = true;
+        scene.add(mainLight);
+        const fillLight = new THREE.PointLight(0x88aaff, 0.5);
+        fillLight.position.set(-3, 2, 4);
+        scene.add(fillLight);
+        const warmFill = new THREE.PointLight(0xffaa66, 0.4);
+        warmFill.position.set(2, 3, -3);
+        scene.add(warmFill);
+        const backRim = new THREE.PointLight(0xff88aa, 0.35);
+        backRim.position.set(-1, 1, -5);
+        scene.add(backRim);
+
+        const gridHelper = new THREE.GridHelper(18, 20, 0x88aaff, 0x446688);
+        gridHelper.position.y = -3.5;
+        gridHelper.material.transparent = true;
+        gridHelper.material.opacity = 0.25;
+        scene.add(gridHelper);
+        
+        const axesHelper = new THREE.AxesHelper(7);
+        axesHelper.material.transparent = true;
+        axesHelper.material.opacity = 0.1;
+        scene.add(axesHelper);
+        
+        const particleCount = 1500;
+        const particlesGeo = new THREE.BufferGeometry();
+        const particlePositions = new Float32Array(particleCount * 3);
+        for (let i = 0; i < particleCount; i++) {
+            particlePositions[i*3] = (Math.random() - 0.5) * 35;
+            particlePositions[i*3+1] = (Math.random() - 0.5) * 22;
+            particlePositions[i*3+2] = (Math.random() - 0.5) * 30 - 6;
+        }
+        particlesGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+        const particlesMat = new THREE.PointsMaterial({ color: 0x77aaff, size: 0.05, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending });
+        const particles = new THREE.Points(particlesGeo, particlesMat);
+        scene.add(particles);
+
+        let currentSize = 5;
+        let cubesGroup = new THREE.Group();
+        scene.add(cubesGroup);
+        let cubesMap = new Map();
+        let cubesArray = [];
+        let separatedLayers = [];
+        let isSeparating = false;
+
+        const BLUE_COLOR = new THREE.Color(0x3a86ff);
+        const HIGHLIGHT_COLOR = new THREE.Color(0xffaa44);
+        const SPACING = 5;
+        function getLayerOffset(z) { return (z + 2) * SPACING; }
+
+        function buildCubes(size) {
+            separatedLayers.forEach(layer => scene.remove(layer.group));
+            separatedLayers = [];
+            while(cubesGroup.children.length) cubesGroup.remove(cubesGroup.children[0]);
+            cubesMap.clear();
+            cubesArray = [];
+            const offset = (size - 1) / 2;
+            const cubeBaseSize = 0.92;
+            const geometry = new THREE.BoxGeometry(cubeBaseSize, cubeBaseSize, cubeBaseSize);
+            for (let i = 0; i < size; i++) {
+                for (let j = 0; j < size; j++) {
+                    for (let k = 0; k < size; k++) {
+                        const x = i - offset, y = j - offset, z = k - offset;
+                        const material = new THREE.MeshStandardMaterial({ color: BLUE_COLOR, roughness: 0.25, metalness: 0.15, emissive: 0x001133, emissiveIntensity: 0.05 });
+                        const cube = new THREE.Mesh(geometry, material);
+                        cube.position.set(x, y, z);
+                        cube.castShadow = true;
+                        const edgesGeo = new THREE.EdgesGeometry(geometry);
+                        const wireframe = new THREE.LineSegments(edgesGeo, new THREE.LineBasicMaterial({ color: 0x000000 }));
+                        cube.add(wireframe);
+                        cube.userData = { x, y, z, posKey: `${x},${y},${z}`, layerZ: z, isSeparated: false };
+                        cubesGroup.add(cube);
+                        cubesMap.set(cube.userData.posKey, cube);
+                        cubesArray.push(cube);
+                    }
+                }
+            }
+            if (window.boundsWire) scene.remove(window.boundsWire);
+            const wireGeo = new THREE.BoxGeometry(size, size, size);
+            const wireEdges = new THREE.EdgesGeometry(wireGeo);
+            const wireMat = new THREE.LineBasicMaterial({ color: 0x7a9dce, transparent: true, opacity: 0.3 });
+            window.boundsWire = new THREE.LineSegments(wireEdges, wireMat);
+            window.boundsWire.position.set(0, 0, 0);
+            scene.add(window.boundsWire);
+        }
+
+        function separateLayers() {
+            if (isSeparating || cubesArray.length === 0) return;
+            isSeparating = true;
+            const zValues = [...new Set(cubesArray.map(c => c.userData.z))].sort((a, b) => b - a);
+            let idx = 0;
+            function next() {
+                if (idx >= zValues.length) { isSeparating = false; return; }
+                const z = zValues[idx++];
+                const toSeparate = cubesArray.filter(c => c.userData.z === z);
+                const offsetZ = getLayerOffset(z);
+                const layerGroup = new THREE.Group();
+                toSeparate.forEach(cube => {
+                    cubesGroup.remove(cube);
+                    cubesMap.delete(cube.userData.posKey);
+                    const i = cubesArray.indexOf(cube);
+                    if (i !== -1) cubesArray.splice(i, 1);
+                    cube.userData.isSeparated = true;
+                    layerGroup.add(cube);
+                });
+                layerGroup.position.set(0, 0, offsetZ);
+                scene.add(layerGroup);
+                separatedLayers.push({ group: layerGroup, originalZ: z, offset: offsetZ });
+                toSeparate.forEach(cube => cube.material.color.setHex(HIGHLIGHT_COLOR.getHex()));
+                setTimeout(() => {
+                    toSeparate.forEach(cube => cube.material.color.setHex(BLUE_COLOR.getHex()));
+                    next();
+                }, 100);
+            }
+            next();
+        }
+
+        function removeCube(cube) {
+            if (!cube.parent) return;
+            cube.material.color.setHex(HIGHLIGHT_COLOR.getHex());
+            setTimeout(() => {
+                if (cube.parent) {
+                    if (cube.parent !== cubesGroup && cube.parent.parent === scene) {
+                        cube.parent.remove(cube);
+                        cubesMap.delete(cube.userData.posKey);
+                        if (cube.parent.children.length === 0) {
+                            const li = separatedLayers.findIndex(l => l.group === cube.parent);
+                            if (li !== -1) { scene.remove(cube.parent); separatedLayers.splice(li, 1); }
+                        }
+                    } else if (cube.parent === cubesGroup) {
+                        cubesGroup.remove(cube);
+                        cubesMap.delete(cube.userData.posKey);
+                        const i = cubesArray.indexOf(cube);
+                        if (i !== -1) cubesArray.splice(i, 1);
+                    }
+                }
+            }, 50);
+        }
+
+        function onMouseClick(e) {
+            if (isSeparating) return;
+            mouse.x = (e.clientX / renderer.domElement.clientWidth) * 2 - 1;
+            mouse.y = -(e.clientY / renderer.domElement.clientHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(cubesArray);
+            if (intersects.length === 0) return;
+            const clicked = intersects[0].object;
+            const normal = intersects[0].face.normal;
+            const cx = clicked.userData.x, cy = clicked.userData.y, cz = clicked.userData.z;
+            const toRemove = [clicked];
+            if (Math.abs(normal.x) > 0.8) {
+                if (normal.x > 0) {
+                    for (let [k, cube] of cubesMap) {
+                        if (cube !== clicked && cube.userData.x < cx && cube.userData.y === cy && cube.userData.z === cz) toRemove.push(cube);
+                    }
+                } else {
+                    for (let [k, cube] of cubesMap) {
+                        if (cube !== clicked && cube.userData.x > cx && cube.userData.y === cy && cube.userData.z === cz) toRemove.push(cube);
+                    }
+                }
+            } else if (Math.abs(normal.y) > 0.8) {
+                if (normal.y > 0) {
+                    for (let [k, cube] of cubesMap) {
+                        if (cube !== clicked && cube.userData.y < cy && cube.userData.x === cx && cube.userData.z === cz) toRemove.push(cube);
+                    }
+                } else {
+                    for (let [k, cube] of cubesMap) {
+                        if (cube !== clicked && cube.userData.y > cy && cube.userData.x === cx && cube.userData.z === cz) toRemove.push(cube);
+                    }
+                }
+            } else if (Math.abs(normal.z) > 0.8) {
+                if (normal.z > 0) {
+                    for (let [k, cube] of cubesMap) {
+                        if (cube !== clicked && cube.userData.z < cz && cube.userData.x === cx && cube.userData.y === cy) toRemove.push(cube);
+                    }
+                } else {
+                    for (let [k, cube] of cubesMap) {
+                        if (cube !== clicked && cube.userData.z > cz && cube.userData.x === cx && cube.userData.y === cy) toRemove.push(cube);
+                    }
+                }
+            }
+            toRemove.forEach(c => removeCube(c));
+        }
+
+        function resetAll() { buildCubes(currentSize); }
+        function setSize(size) { if (size === currentSize) return; currentSize = size; buildCubes(size); const d = size === 3 ? 7 : (size === 5 ? 10 : 14); camera.position.set(d, d*0.75, d); controls.target.set(0,0,0); controls.update(); }
+
+        renderer.domElement.addEventListener('click', onMouseClick);
+        document.getElementById('reset-all').addEventListener('click', resetAll);
+        document.getElementById('separate-all').addEventListener('click', separateLayers);
+        document.querySelectorAll('.size-btn').forEach(btn => {
+            btn.addEventListener('click', e => {
+                const size = parseInt(e.target.dataset.size);
+                document.querySelectorAll('.size-btn').forEach(b => b.classList.remove('active'));
+                e.target.classList.add('active');
+                setSize(size);
+            });
+        });
+
+        buildCubes(5);
+        let time = 0;
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.006;
+            particles.rotation.y = time * 0.08;
+            particles.rotation.x = Math.sin(time * 0.15) * 0.1;
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+        window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+    </script>
+</body>
+</html>
